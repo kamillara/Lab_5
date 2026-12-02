@@ -11,8 +11,11 @@ from num_series import (
     random_series,
     sine_series,
     trend_series,
+    discrete_series,
     summarize,
+    quartiles,
     simple_moving_average,
+    weighted_moving_average,
     centered_moving_average,
     exponential_moving_average,
     benchmark_moving_average,
@@ -23,6 +26,7 @@ from num_series import (
 
 def build_series(kind: str, n: int, seed: int) -> List[float]:
     """Генерирует числовой ряд заданного типа."""
+
     if kind == "random":
         return random_series(n, low=-50, high=50, seed=seed)
 
@@ -36,6 +40,9 @@ def build_series(kind: str, n: int, seed: int) -> List[float]:
             n, start=0, step=1.0, noise=0.5, seed=seed
         )
 
+    if kind == "discrete":
+        return discrete_series(n, seed=seed)
+
     raise ValueError(f"Неизвестный тип ряда: {kind!r}")
 
 
@@ -46,19 +53,27 @@ def print_series(title: str, values: List[float]) -> None:
 
 
 def print_header(kind: str, n: int) -> None:
+    """Печатает заголовок отчёта."""
     print("=" * 60)
     print(f"Тип ряда: {kind}, n = {n}")
     print("-" * 60)
 
 
-def print_stats(stats: dict) -> None:
-    print(f"Среднее арифметическое : {stats['mean']:>10.4f}")
-    print(f"Медиана                : {stats['median']:>10.4f}")
-    print(f"Размах (max - min)     : {stats['spread']:>10.4f}")
+def print_stats(stats: dict, quartile_stats: dict) -> None:
+    """Печатает статистические показатели."""
+    print(f"Количество элементов    : {stats['count']}")
+    print(f"Среднее арифметическое  : {stats['mean']:>10.4f}")
+    print(f"Медиана                 : {stats['median']:>10.4f}")
+    print(f"Размах (max - min)      : {stats['spread']:>10.4f}")
     print(
-        f"min / max              : "
+        f"min / max               : "
         f"{stats['min']:>10.4f} / {stats['max']:.4f}"
     )
+
+    print("\nДополнительная статистика:")
+    print(f"Первый квартиль (Q1)    : {quartile_stats['q1']:>10.4f}")
+    print(f"Третий квартиль (Q3)    : {quartile_stats['q3']:>10.4f}")
+    print(f"Межквартильный размах   : {quartile_stats['iqr']:>10.4f}")
 
 
 def export_series(data: List[float], file_path: str) -> None:
@@ -81,7 +96,9 @@ def export_series(data: List[float], file_path: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content + "\n", encoding="utf-8")
     except OSError as err:
-        raise ValueError(f"Не удалось экспортировать файл: {err}") from err
+        raise ValueError(
+            f"Не удалось экспортировать файл: {err}"
+        ) from err
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -93,15 +110,38 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser.add_argument(
         "--kind",
-        choices=["random", "sine", "trend"],
+        choices=["random", "sine", "trend", "discrete"],
         default="sine",
         help="тип генерируемого ряда",
     )
 
-    parser.add_argument("--n", type=int, default=20)
-    parser.add_argument("--window", type=int, default=3)
-    parser.add_argument("--alpha", type=float, default=0.3)
-    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--n",
+        type=int,
+        default=20,
+        help="количество элементов ряда",
+    )
+
+    parser.add_argument(
+        "--window",
+        type=int,
+        default=3,
+        help="размер окна скользящей средней",
+    )
+
+    parser.add_argument(
+        "--alpha",
+        type=float,
+        default=0.3,
+        help="коэффициент сглаживания EMA",
+    )
+
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help="начальное значение генератора случайных чисел",
+    )
 
     parser.add_argument(
         "--load",
@@ -154,9 +194,15 @@ def main(argv: List[str] | None = None) -> int:
         if args.export:
             export_series(data, args.export)
 
-        # Анализ ряда.
+        # Расчёт основной и дополнительной статистики.
         stats = summarize(data)
+        quartile_stats = quartiles(data)
+
+        # Расчёт скользящих средних.
         sma = simple_moving_average(data, args.window)
+
+        wma = weighted_moving_average(data, args.window)
+
         ema = exponential_moving_average(data, args.alpha)
 
         cma = (
@@ -165,6 +211,7 @@ def main(argv: List[str] | None = None) -> int:
             else None
         )
 
+        # Бенчмарк.
         timings = None
 
         if args.benchmark:
@@ -176,16 +223,32 @@ def main(argv: List[str] | None = None) -> int:
         print(f"Ошибка: {err}", file=sys.stderr)
         return 1
 
+    # Вывод результатов.
     print_header(kind, len(data))
-    print_stats(stats)
+
+    print_stats(stats, quartile_stats)
 
     print_series("Исходный ряд", data)
-    print_series(f"SMA (window={args.window})", sma)
-    print_series(f"EMA (alpha={args.alpha})", ema)
+
+    print_series(
+        f"SMA (window={args.window})",
+        sma,
+    )
+
+    print_series(
+        f"WMA (window={args.window})",
+        wma,
+    )
+
+    print_series(
+        f"EMA (alpha={args.alpha})",
+        ema,
+    )
 
     if cma is not None:
         print_series(
-            f"Центрированное MA (window={args.window})", cma
+            f"Центрированное MA (window={args.window})",
+            cma,
         )
 
     if args.save:
@@ -204,6 +267,7 @@ def main(argv: List[str] | None = None) -> int:
         )
 
     print("=" * 60)
+
     return 0
 
 
